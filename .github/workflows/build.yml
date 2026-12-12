@@ -58,10 +58,21 @@ jobs:
             python3 python3-pip \
             cpio rsync kmod \
             libncurses-dev \
-            lz4 zstd \
-            mkbootimg
+                        lz4 zstd
 
-          mkbootimg --help | head -3 || true
+          echo "=== Install mkbootimg from AOSP ==="
+
+          git clone --depth=1 \
+            https://android.googlesource.com/platform/system/tools/mkbootimg \
+            "$HOME/mkbootimg-tool"
+
+          test -f "$HOME/mkbootimg-tool/mkbootimg.py"
+          test -f "$HOME/mkbootimg-tool/gki/generate_gki_certificate.py"
+
+          python3 "$HOME/mkbootimg-tool/mkbootimg.py" --help | head -3
+
+          echo "MKBOOTIMG=$HOME/mkbootimg-tool/mkbootimg.py" >> "$GITHUB_ENV"
+
 
       # ==========================================
       # 2. LLVM 22
@@ -1150,7 +1161,7 @@ jobs:
 
           CMDLINE="androidboot.hardware=qcom androidboot.memcg=1 lpm_levels.sleep_disabled=1 video=vfb:640x400,bpp=32,memsize=3072000 msm_rtb.filter=0x237 service_locator.enable=1 androidboot.usbcontroller=a600000.dwc3 swiotlb=2048 loop.max_part=7 cgroup.memory=nokmem,nosocket reboot=panic_warm kpti=off pcie_ports=compat nr_cpus=8 kernelsched.enable_boot_gpu_eas=1 kernelsched.enable_task_placement=1 kernelsched.enable_hold_misfits=1 kernelsched.enable_min_cpus_before_boost=1 kernelsched.enable_power_aware_placement=1 kernelsched.enable_prefer_idle=1 kernelsched.enable_prefer_perf=1 kernelsched.enable_task_spreading=1 kernelsched.enable_boost_rejected_tasks=1 kernelsched.enable_qos=1 kernelsched.enable_gpu_thread=1 kernelsched.enable_cpufreq=1 kernelsched.enable_uclamp=1 kernelsched.enable_idle=1 androidboot.verifiedbootstate=orange androidboot.keymaster=1 androidboot.bootdevice=1d84000.ufshc SKY=ONEPLUS"
 
-          mkbootimg \
+          python3 "$MKBOOTIMG" \
             --kernel arch/arm64/boot/Image \
             --cmdline "$CMDLINE" \
             --base 0x00000000 \
@@ -1236,77 +1247,6 @@ jobs:
           } > BUILD-INFO.txt
 
           cat BUILD-INFO.txt
-
-      # ==========================================
-      # 14. Package AnyKernel3
-      # ==========================================
-
-      - name: Package AnyKernel3
-        run: |
-          set -euxo pipefail
-
-          git clone \
-            --depth=1 \
-            https://github.com/osm0sis/AnyKernel3 \
-            ak3
-
-          cp ws/common/arch/arm64/boot/Image ak3/Image
-
-          cd ak3
-
-          echo "=== Device identification ==="
-
-          sed -i \
-            's/^device.name1=.*/device.name1=hummer/' \
-            anykernel.sh
-
-          sed -i \
-            's/^device.name2=.*/device.name2=PKR110/' \
-            anykernel.sh
-
-          sed -i \
-            's/^device.name3=.*/device.name3=/' \
-            anykernel.sh
-
-          sed -i \
-            's/^device.name4=.*/device.name4=/' \
-            anykernel.sh
-
-          sed -i \
-            's/^device.name5=.*/device.name5=/' \
-            anykernel.sh
-
-          echo "=== Boot partition ==="
-
-          sed -i \
-            's|^BLOCK=.*|BLOCK=/dev/block/by-name/boot;|' \
-            anykernel.sh
-
-          echo "=== A/B device ==="
-
-          sed -i \
-            's|^IS_SLOT_DEVICE=.*|IS_SLOT_DEVICE=1;|' \
-            anykernel.sh
-
-          echo "=== Drop cgroup_disable from cmdline if present ==="
-
-          if grep -q 'cgroup_disable' anykernel.sh; then
-            sed -i -E 's/cgroup_disable=[a-z,]+[ ]?//g' anykernel.sh
-            grep -n 'cgroup_disable' anykernel.sh || true
-          fi
-
-          echo "=== Remove repository metadata ==="
-
-          rm -rf .git
-
-          zip -r9 \
-            "${{ github.workspace }}/AK3-hummer-builtin-new-susfs.zip" \
-            .
-
-          cd "${{ github.workspace }}"
-
-          ls -lh AK3-hummer-builtin-new-susfs.zip
-
       # ==========================================
       # 15. Upload artifacts
       # ==========================================
