@@ -1073,11 +1073,11 @@ jobs:
         run: |
           set -uo pipefail
 
-          IMG=arch/arm64/boot/Image
-
           echo "================================"
           echo "PATCH KERNEL WITH KPM"
           echo "================================"
+
+          IMG=arch/arm64/boot/Image
 
           if [ ! -s "$IMG" ]; then
             echo "FATAL: Kernel Image not found"
@@ -1089,59 +1089,48 @@ jobs:
 
           echo "=== Download kptools and kpimg ==="
 
-          curl -fL \
-            --retry 5 \
-            --retry-delay 5 \
-            --retry-all-errors \
-            -o /tmp/kptools \
-            "${SKP_BASE}/kptools-linux"
-
-          curl -fL \
-            --retry 5 \
-            --retry-delay 5 \
-            --retry-all-errors \
-            -o /tmp/kpimg \
-            "${SKP_BASE}/kpimg"
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o /tmp/kptools "${SKP_BASE}/kptools-linux"
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o /tmp/kpimg "${SKP_BASE}/kpimg"
 
           chmod +x /tmp/kptools
 
-          test -s /tmp/kptools
-          test -s /tmp/kpimg
-
-          echo "=== Before patch ==="
-          ls -lh "$IMG"
-          stat -c%s "$IMG" > /tmp/kernel_size_before.txt
+          ls -lh /tmp/kptools /tmp/kpimg
 
           cp "$IMG" /tmp/kernel.ori
+          stat -c%s "$IMG" > /tmp/kernel_size_before.txt
 
           echo "=== Run kptools patch ==="
-          echo "Command: kptools -p -i kernel.ori -k kpimg -o kernel.patched"
 
-          if /tmp/kptools -p -i /tmp/kernel.ori -k /tmp/kpimg -o /tmp/kernel.patched; then
+          /tmp/kptools -p -i /tmp/kernel.ori -k /tmp/kpimg -o /tmp/kernel.patched 2>&1 | tee /tmp/kpm-patch.log
+          PATCH_RC=$?
+          echo "kptools exit code: $PATCH_RC"
 
-            if [ -s /tmp/kernel.patched ]; then
+          if [ -s /tmp/kernel.patched ] && [ $PATCH_RC -eq 0 ]; then
+            if grep -q 'KernelPatch' /tmp/kernel.patched; then
+              echo "KPIMG_EMBEDDED=yes"
               cp /tmp/kernel.patched "$IMG"
               echo "PATCH_STATUS=SUCCESS" >> "$GITHUB_ENV"
-              echo "KPM patch applied successfully"
             else
+              echo "KPIMG_EMBEDDED=no (WARNING: signature missing)"
               echo "PATCH_STATUS=FAILED" >> "$GITHUB_ENV"
-              echo "WARNING: patched kernel is empty, original kernel kept"
+              echo "::warning::kpimg signature missing, keeping original kernel"
             fi
-
           else
             echo "PATCH_STATUS=FAILED" >> "$GITHUB_ENV"
-            echo "WARNING: kptools patch failed, original kernel kept"
+            echo "::warning::KPM patch failed (rc=$PATCH_RC), keeping original kernel"
           fi
 
           echo "=== After patch ==="
           ls -lh "$IMG"
           stat -c%s "$IMG" > /tmp/kernel_size_after.txt
-
-          echo "=== Size comparison ==="
           echo "Before: $(cat /tmp/kernel_size_before.txt) bytes"
           echo "After:  $(cat /tmp/kernel_size_after.txt) bytes"
 
+          echo "=== Patch log tail ==="
+          tail -20 /tmp/kpm-patch.log
+
           echo "KPM patch step completed"
+
 
       # ==========================================
       # 12.6. Generate boot.img
@@ -1178,6 +1167,20 @@ jobs:
 
           echo "=== Verify boot.img ==="
           file ${{ github.workspace }}/boot.img || true
+          
+          echo "=== boot.img kernel check ==="
+          
+          python3 -c "
+          import struct
+          d = open('${{ github.workspace }}/boot.img','rb').read()
+          ks = struct.unpack('<I', d[8:12])[0]
+          k = d[4096:4096+ks]
+          print('kernel size:', ks)
+          print('KernelPatch signature:', 'FOUND' if b'KernelPatch' in k else 'MISSING')
+          print('CFI_PERMISSIVE:', 'present' if b'CONFIG_CFI_PERMISSIVE=y' in k else 'check config')
+          print('CORESIGHT:', 'disabled' if b'# CONFIG_CORESIGHT is not set' in k else 'check config')
+          "
+
 
           echo "BOOT_IMG_CREATED=SUCCESS" >> "$GITHUB_ENV"
 
