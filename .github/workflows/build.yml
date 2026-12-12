@@ -58,7 +58,10 @@ jobs:
             python3 python3-pip \
             cpio rsync kmod \
             libncurses-dev \
-            lz4 zstd
+            lz4 zstd \
+            mkbootimg
+
+          mkbootimg --help | head -3 || true
 
       # ==========================================
       # 2. LLVM 22
@@ -403,7 +406,6 @@ jobs:
 
           echo "Native AVC Spoofing implementation verified"
 
-          
       # ==========================================
       # 8. Lock SELinux to permissive
       # ==========================================
@@ -466,7 +468,6 @@ jobs:
 
           echo "SELinux permissive lock applied"
 
-
       # ==========================================
       # 8. Configure kernel
       # ==========================================
@@ -487,18 +488,11 @@ jobs:
 
           echo "=== Remove conflicting KSU/KPM definitions ==="
 
-          # Keep the original behaviour for the KSU/KPM family (the build
-          # re-adds every key it needs later).
           sed -i -E \
             '/^(CONFIG_(KSU|KPM)(_[A-Z0-9_]+)?=|# CONFIG_(KSU|KPM)(_[A-Z0-9_]+)? is not set)/d' \
             .config
 
           echo "=== Drop only the keys we are about to flip to =y ==="
-
-          # Minimal intervention: if device.config explicitly disables a key
-          # that this build enables, remove that "is not set" line so the
-          # appended "=y" is the single definition for that symbol.
-          # Every other line in device.config is left untouched.
 
           FLIP_KEYS="DEVTMPFS SECURITY_SELINUX_DEVELOP SECURITY_SELINUX_BOOTPARAM"
 
@@ -528,7 +522,6 @@ jobs:
           # Do NOT set CONFIG_SECURITY_SELINUX_DISABLE=y: init will panic on boot.
           CONFIG_SECURITY=y
           CONFIG_SECURITY_SELINUX=y
-          # DEVELOP=y only allows runtime setenforce 0/1; boot default stays enforcing.
           CONFIG_SECURITY_SELINUX_DEVELOP=y
           CONFIG_SECURITY_SELINUX_BOOTPARAM=y
           CONFIG_EXT4_FS=y
@@ -537,24 +530,6 @@ jobs:
           CONFIG_DEBUG_KERNEL=y
           CONFIG_KALLSYMS=y
           CONFIG_KALLSYMS_ALL=y
-
-          # ==========================================
-          # Minimal single addition: devtmpfs only
-          # ==========================================
-          # Hardware access toggle in the container manager reads CONFIG_DEVTMPFS.
-          #
-          # Deliberately NOT set:
-          #   CONFIG_DEVTMPFS_MOUNT=y
-          #     Makes the kernel auto-mount devtmpfs on /dev during boot. Android's
-          #     first-stage init already mounts /dev itself. Two mechanisms racing
-          #     for the same mount is a needless variable when chasing a boot hang.
-          #     Older Droidspaces (<5.9.5) wants it; >=5.9.5 does not.
-          #   CONFIG_NAMESPACES / CONFIG_USER_NS
-          #     Container sandbox toggle. Changes cred/nsproxy layout.
-          #   CONFIG_OVERLAY_FS
-          #     Container image layers.
-          #   CONFIG_SECCOMP / CONFIG_SECCOMP_FILTER
-          #     Already =y in the stock crDroid kernel - setting them adds nothing.
 
           CONFIG_DEVTMPFS=y
           CFG_BASE_EOF
@@ -599,10 +574,6 @@ jobs:
 
           echo "=== Disable automatic git suffix ==="
 
-          # Original script only matched the "=y" form, so if device.config
-          # already carried "# CONFIG_LOCALVERSION_AUTO is not set" this was
-          # a no-op and the release could still gain a -g<hash> suffix,
-          # breaking KSU version matching. Handle both forms explicitly.
           sed -i \
             -e 's/^CONFIG_LOCALVERSION_AUTO=y/# CONFIG_LOCALVERSION_AUTO is not set/' \
             .config
@@ -629,7 +600,6 @@ jobs:
 
           SURVIVED=0
           DROPPED=0
-          # Only the keys this build actually appends.
           for c in 64BIT ARM64 SECURITY SECURITY_SELINUX SECURITY_SELINUX_DEVELOP SECURITY_SELINUX_BOOTPARAM EXT4_FS DEBUG_KERNEL KALLSYMS KALLSYMS_ALL DEVTMPFS; do
             if grep -qx "CONFIG_${c}=y" .config; then
               SURVIVED=$((SURVIVED + 1))
@@ -677,10 +647,6 @@ jobs:
 
           echo "=== Verify branch-optional SukiSU features ==="
 
-          # SULOG / ADBROOT / FULL_UID_CHECKS 是分支相关选项。
-          # builtin-new 分支的 Kconfig 里没有 KSU_FEATURE_SULOG
-          # （已核实: 只有 ADBROOT 和 FULL_UID_CHECKS）。
-          # 因此: Kconfig 有 -> 严格校验; 没有 -> 放行，不影响 SUSFS/AVC 链路。
           KSU_KCONFIG=KernelSU/kernel/Kconfig
 
           if [ ! -f "$KSU_KCONFIG" ]; then
@@ -711,8 +677,6 @@ jobs:
 
           CONTAINER_MISSING=0
 
-          # Single addition in this build: CONFIG_DEVTMPFS.
-          # DEVTMPFS_MOUNT is intentionally absent (see comment above).
           if grep -qx "CONFIG_DEVTMPFS=y" .config; then
           echo "OK: CONFIG_DEVTMPFS=y"
           else
@@ -1089,6 +1053,124 @@ jobs:
           echo "=== Verification completed ==="
 
       # ==========================================
+      # 12.5. Patch kernel with KPM (kptools)
+      # ==========================================
+
+      - name: Patch kernel with KPM
+        if: inputs.enable_kpm == true
+        working-directory: ${{ github.workspace }}/ws/common
+        run: |
+          set -uo pipefail
+
+          IMG=arch/arm64/boot/Image
+
+          echo "================================"
+          echo "PATCH KERNEL WITH KPM"
+          echo "================================"
+
+          if [ ! -s "$IMG" ]; then
+            echo "FATAL: Kernel Image not found"
+            exit 1
+          fi
+
+          SKP_VERSION="0.14.0"
+          SKP_BASE="https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch/releases/download/${SKP_VERSION}"
+
+          echo "=== Download kptools and kpimg ==="
+
+          curl -fL \
+            --retry 5 \
+            --retry-delay 5 \
+            --retry-all-errors \
+            -o /tmp/kptools \
+            "${SKP_BASE}/kptools-linux"
+
+          curl -fL \
+            --retry 5 \
+            --retry-delay 5 \
+            --retry-all-errors \
+            -o /tmp/kpimg \
+            "${SKP_BASE}/kpimg"
+
+          chmod +x /tmp/kptools
+
+          test -s /tmp/kptools
+          test -s /tmp/kpimg
+
+          echo "=== Before patch ==="
+          ls -lh "$IMG"
+          stat -c%s "$IMG" > /tmp/kernel_size_before.txt
+
+          cp "$IMG" /tmp/kernel.ori
+
+          echo "=== Run kptools patch ==="
+          echo "Command: kptools -p -i kernel.ori -k kpimg -o kernel.patched"
+
+          if /tmp/kptools -p -i /tmp/kernel.ori -k /tmp/kpimg -o /tmp/kernel.patched; then
+
+            if [ -s /tmp/kernel.patched ]; then
+              cp /tmp/kernel.patched "$IMG"
+              echo "PATCH_STATUS=SUCCESS" >> "$GITHUB_ENV"
+              echo "KPM patch applied successfully"
+            else
+              echo "PATCH_STATUS=FAILED" >> "$GITHUB_ENV"
+              echo "WARNING: patched kernel is empty, original kernel kept"
+            fi
+
+          else
+            echo "PATCH_STATUS=FAILED" >> "$GITHUB_ENV"
+            echo "WARNING: kptools patch failed, original kernel kept"
+          fi
+
+          echo "=== After patch ==="
+          ls -lh "$IMG"
+          stat -c%s "$IMG" > /tmp/kernel_size_after.txt
+
+          echo "=== Size comparison ==="
+          echo "Before: $(cat /tmp/kernel_size_before.txt) bytes"
+          echo "After:  $(cat /tmp/kernel_size_after.txt) bytes"
+
+          echo "KPM patch step completed"
+
+      # ==========================================
+      # 12.6. Generate boot.img
+      # ==========================================
+
+      - name: Generate boot.img
+        working-directory: ${{ github.workspace }}/ws/common
+        run: |
+          set -euxo pipefail
+
+          echo "================================"
+          echo "GENERATE BOOT.IMG"
+          echo "================================"
+
+          # Android 15+ GKI: no ramdisk inside boot.img (ramdisk lives in init_boot).
+          # header_version 4 required for Android 15+ GKI devices.
+
+          CMDLINE="androidboot.hardware=qcom androidboot.memcg=1 lpm_levels.sleep_disabled=1 video=vfb:640x400,bpp=32,memsize=3072000 msm_rtb.filter=0x237 service_locator.enable=1 androidboot.usbcontroller=a600000.dwc3 swiotlb=2048 loop.max_part=7 cgroup.memory=nokmem,nosocket reboot=panic_warm kpti=off pcie_ports=compat nr_cpus=8 kernelsched.enable_boot_gpu_eas=1 kernelsched.enable_task_placement=1 kernelsched.enable_hold_misfits=1 kernelsched.enable_min_cpus_before_boost=1 kernelsched.enable_power_aware_placement=1 kernelsched.enable_prefer_idle=1 kernelsched.enable_prefer_perf=1 kernelsched.enable_task_spreading=1 kernelsched.enable_boost_rejected_tasks=1 kernelsched.enable_qos=1 kernelsched.enable_gpu_thread=1 kernelsched.enable_cpufreq=1 kernelsched.enable_uclamp=1 kernelsched.enable_idle=1 androidboot.verifiedbootstate=orange androidboot.keymaster=1 androidboot.bootdevice=1d84000.ufshc SKY=ONEPLUS"
+
+          mkbootimg \
+            --kernel arch/arm64/boot/Image \
+            --cmdline "$CMDLINE" \
+            --base 0x00000000 \
+            --pagesize 4096 \
+            --kernel_offset 0x00008000 \
+            --ramdisk_offset 0x01000000 \
+            --second_offset 0x00f00000 \
+            --tags_offset 0x00000100 \
+            --header_version 4 \
+            -o ${{ github.workspace }}/boot.img
+
+          echo "=== boot.img created ==="
+          ls -lh ${{ github.workspace }}/boot.img
+
+          echo "=== Verify boot.img ==="
+          file ${{ github.workspace }}/boot.img || true
+
+          echo "BOOT_IMG_CREATED=SUCCESS" >> "$GITHUB_ENV"
+
+      # ==========================================
       # 13. Generate build information
       # ==========================================
 
@@ -1125,6 +1207,7 @@ jobs:
 
             echo "LLVM: $LLVM_VERSION"
             echo "KPM status: $KPM_STATUS"
+            echo "KPM patch: ${PATCH_STATUS:-SKIPPED}"
             echo "Build: $KERNEL_BUILD"
 
             echo "Date UTC: $(date -u)"
@@ -1235,6 +1318,7 @@ jobs:
           name: AK3-hummer-crDroid13.1-builtin-new-susfs
           path: |
             AK3-hummer-builtin-new-susfs.zip
+            boot.img
             BUILD-INFO.txt
           if-no-files-found: warn
           compression-level: 0
