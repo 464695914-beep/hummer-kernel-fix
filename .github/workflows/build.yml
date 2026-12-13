@@ -478,56 +478,22 @@ jobs:
             | grep -E 'new_value = !!|runtime switch|length = count|goto out|enforcing_set|^out:'
 
           echo "SELinux permissive lock applied"
-
+          
       # ==========================================
-      # 8.5. Skip module CRC check (PAC-off workaround)
+      # 8.5. Strip PAC from tcp.o (KP map trampoline target)
       # ==========================================
 
-      - name: Skip module CRC check
+      - name: Strip PAC from tcp.o
         working-directory: ${{ github.workspace }}/ws/common
         run: |
           set -euxo pipefail
 
-          FILE=kernel/module/version.c
+          FILE=net/ipv4/Makefile
           test -s "$FILE"
 
-          echo "=== Before patch ==="
+          printf '\n# KP map trampoline borrows tcp_init_sock from tcp.o; strip PAC\nCFLAGS_tcp.o := -mbranch-protection=none -msign-return-address=none\n' >> "$FILE"
 
-          test "$(grep -c 'disagrees about version of symbol' "$FILE")" = "1"
-          grep -n -B1 -A1 'disagrees about version of symbol' "$FILE"
-
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("kernel/module/version.c")
-          s = p.read_text()
-
-          anchor = (
-              'bad_version:\n'
-              '\tpr_warn("%s: disagrees about version of symbol %s\\n", info->name, symname);\n'
-              '\treturn 0;'
-          )
-
-          if s.count(anchor) != 1:
-              raise SystemExit("FATAL: anchor count = %d" % s.count(anchor))
-
-          patched = anchor.replace(
-              "return 0;",
-              "return 1; /* CRC check bypassed: PAC-off rebuild changes module_layout CRC */"
-          )
-
-          s = s.replace(anchor, patched, 1)
-          p.write_text(s)
-          PY
-
-          echo "=== After patch ==="
-
-          grep -n -B2 'CRC check bypassed' "$FILE"
-
-          test "$(grep -c 'CRC check bypassed' "$FILE")" = "1"
-
-          echo "Module CRC check bypass applied"
-
+          tail -3 "$FILE"
           
       # ==========================================
       # 8. Configure kernel
