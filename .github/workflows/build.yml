@@ -493,8 +493,8 @@ jobs:
 
           echo "=== Before patch ==="
 
-          test "$(grep -c 'int check_version(const struct load_info \*info,' "$FILE")" = "1"
-          grep -n 'int check_version(const struct load_info \*info,' "$FILE"
+          test "$(grep -c 'disagrees about version of symbol' "$FILE")" = "1"
+          grep -n -B1 -A1 'disagrees about version of symbol' "$FILE"
 
           python3 - <<'PY'
           from pathlib import Path
@@ -502,42 +502,33 @@ jobs:
           p = Path("kernel/module/version.c")
           s = p.read_text()
 
-          anchor = "int check_version(const struct load_info *info,"
+          anchor = (
+              'bad_version:\n'
+              '\tpr_warn("%s: disagrees about version of symbol %s\\n", info->name, symname);\n'
+              '\treturn 0;'
+          )
 
           if s.count(anchor) != 1:
               raise SystemExit("FATAL: anchor count = %d" % s.count(anchor))
 
-          i = s.index(anchor)
-          j = s.index("{", i)
-
-          inject = (
-              "\n"
-              "\t/*\n"
-              "\t * Local workaround: accept all module CRCs unconditionally.\n"
-              "\t * Disabling CONFIG_ARM64_PTR_AUTH* changes the module_layout\n"
-              "\t * CRC, which would reject every prebuilt vendor module\n"
-              "\t * (init_boot /lib/modules/*.ko built for the stock kernel).\n"
-              "\t * Release-string and vermagic-flag checks in same_magic()\n"
-              "\t * still apply.\n"
-              "\t */\n"
-              "\treturn 1;\n"
+          patched = anchor.replace(
+              "return 0;",
+              "return 1; /* CRC check bypassed: PAC-off rebuild changes module_layout CRC */"
           )
 
-          if "accept all module CRCs unconditionally" not in s:
-              s = s[:j+1] + inject + s[j+1:]
-
+          s = s.replace(anchor, patched, 1)
           p.write_text(s)
           PY
 
           echo "=== After patch ==="
 
-          grep -n -A3 'accept all module CRCs unconditionally' "$FILE"
+          grep -n -B2 'CRC check bypassed' "$FILE"
 
-          test "$(grep -c 'accept all module CRCs unconditionally' "$FILE")" = "1"
+          test "$(grep -c 'CRC check bypassed' "$FILE")" = "1"
 
           echo "Module CRC check bypass applied"
 
-
+          
       # ==========================================
       # 8. Configure kernel
       # ==========================================
