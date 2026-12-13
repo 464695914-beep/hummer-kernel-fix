@@ -164,12 +164,18 @@ jobs:
           echo "=== Fetch SUSFS ==="
 
           git clone \
-            --depth=1 \
             --single-branch \
             --branch "$SUSFS_BRANCH" \
             https://gitlab.com/simonpunk/susfs4ksu.git \
             ../susfs
 
+          echo "=== Pin to known-good commit ==="
+
+          git -C ../susfs checkout d04eb3aea3afe4e56863b5e6d4cdc25eca935e3e
+
+          PINNED=$(git -C ../susfs rev-parse HEAD)
+          echo "SUSFS pinned at: $PINNED"
+          test "$PINNED" = "d04eb3aea3afe4e56863b5e6d4cdc25eca935e3e"
           echo "=== SUSFS version ==="
 
           grep -m1 'SUSFS_VERSION' \
